@@ -207,6 +207,21 @@
     .reached{opacity:0.7}
     .sl-hit td:first-child::after{content:" ⚠️";font-size:10px}
     .sl-hit{outline:1.5px solid var(--loss);outline-offset:-1px}
+
+    /* STRATEGY TIMELINE */
+    .strat-timeline{margin:4px 0}
+    .strat-step{display:flex;gap:10px;min-height:40px}
+    .strat-step:last-child .strat-line{display:none}
+    .strat-track{display:flex;flex-direction:column;align-items:center;width:18px;flex-shrink:0;padding-top:2px}
+    .strat-dot{width:14px;height:14px;border-radius:50%;flex-shrink:0;border:2px solid var(--bg);z-index:1}
+    .strat-line{width:2px;flex:1;min-height:14px;background:var(--border);margin:2px 0}
+    .strat-body{flex:1;padding-bottom:12px}
+    .strat-phase{font-size:12px;font-weight:700;color:var(--text);display:flex;align-items:center;gap:5px;flex-wrap:wrap;line-height:1.3}
+    .strat-pct{font-size:10px;font-weight:700;padding:1px 6px;border-radius:10px}
+    .strat-action{font-size:13px;color:var(--text2);margin-top:2px;line-height:1.4}
+    .strat-price{font-size:13px;font-weight:700;color:var(--primary);margin-top:3px}
+    .strat-note{font-size:11px;color:var(--text2);font-style:italic;margin-top:2px}
+    .strat-exit-item{font-size:12px;color:var(--text2);margin-top:3px;line-height:1.4}
   </style>
 </head>
 <body>
@@ -473,6 +488,10 @@
       <div class="cvt-res" id="pt-sl-cvt"></div>
       <div id="pt-sl-warn" style="color:var(--loss);font-size:12px;margin-top:5px;display:none"></div>
     </div>
+    <div class="inp-group" style="margin-bottom:0;margin-top:14px">
+      <div class="inp-label">Number of Shares <span style="font-size:10px;font-weight:400;color:var(--text2)">(optional — for strategy sizing)</span></div>
+      <input type="number" class="inp" id="pt-shares" placeholder="e.g. 100" step="1" min="1" inputmode="numeric" oninput="updatePTCalc()" style="font-size:18px">
+    </div>
   </div>
   <div id="pt-preview-card" class="card" style="display:none">
     <div class="card-title" id="pt-preview-title">Booking &amp; Loss Levels (from Buy Price)</div>
@@ -487,6 +506,7 @@
     <div class="sum-row"><span class="sum-lbl" id="pt-sum-loss-lbl">Max Tracked Loss (-30%)</span><span class="sum-val sv-l" id="pt-sum-loss-val">-30.00%</span></div>
     <div class="sum-row"><span class="sum-lbl">Reward/Risk</span><span class="sum-val" id="pt-sum-rr">—</span></div>
   </div>
+  <div id="pt-strategy-preview"></div>
   <button class="btn bp" onclick="savePTrade()">Save Trade Plan</button>
   <button class="btn bs" onclick="goBack()">Cancel</button>
 </div>
@@ -496,6 +516,7 @@
   <div class="hdr">
     <button class="back-btn" onclick="goBack()">‹</button>
     <span class="hdr-title" id="pt-dtl-title">Trade Detail</span>
+    <button class="icon-btn" id="pt-dtl-refresh" onclick="refreshPTDetail()" title="Refresh">↻</button>
     <button class="icon-btn" onclick="editCurrentPT()" title="Edit">✏️</button>
     <button class="icon-btn" onclick="deleteCurrentPT()" style="color:var(--loss)" title="Delete">🗑</button>
   </div>
@@ -551,6 +572,17 @@
     </div>
   </div>
   <div class="card">
+    <div class="card-title">Trading Strategies</div>
+    <div style="font-size:12px;color:var(--text2);margin-bottom:10px">Enable strategies to see step-by-step exit plans on your trades.</div>
+    <div class="tog-row">
+      <span class="tog-lbl" style="flex:1">
+        <div>Swing Trade</div>
+        <div style="font-size:11px;color:var(--text2)">Partial profit-taking · Hold weeks/months</div>
+      </span>
+      <label class="toggle"><input type="checkbox" id="strat-swing-tog" onchange="toggleGlobalStrategy('swing',this.checked)"><span class="tslider"></span></label>
+    </div>
+  </div>
+  <div class="card">
     <div class="card-title">About</div>
     <div class="sum-row"><span class="sum-lbl">Version</span><span style="color:var(--text2)">1.0.0</span></div>
     <div class="sum-row" style="cursor:pointer" onclick="showDisclaimer()">
@@ -590,7 +622,7 @@ const S = {
   ticker: null, stock: null, rate: null,
   calcCcy: 'USD',
   settings: { apiKey: '', darkMode: false },
-  editPTId: null, currentPTId: null, ptCcy: 'USD'
+  editPTId: null, currentPTId: null, ptCcy: 'USD', ptLinkedTicker: null
 };
 
 // ===== STORAGE =====
@@ -693,6 +725,28 @@ const API = {
     if(t>=13.5&&t<20)return'OPEN';
     if(t>=9&&t<13.5)return'PRE';
     return'CLOSED';
+  },
+  async strategyData(ticker,force=false){
+    if(!ticker)throw new Error('NO_TICKER');
+    const cacheKey='sd_'+ticker;
+    if(!force){const c=Store.g(cacheKey,null);if(c&&Date.now()-c.ts<600000)return c;}
+    // Yahoo Finance public endpoint — free, no key, returns 3 months of daily OHLCV
+    const r=await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?interval=1d&range=3mo&includePrePost=false`);
+    if(!r.ok)throw new Error('YF_ERR_'+r.status);
+    const d=await r.json();
+    const res=d.chart&&d.chart.result&&d.chart.result[0];
+    if(!res||!res.indicators||!res.indicators.quote||!res.indicators.quote[0])throw new Error('YF_BAD');
+    const q=res.indicators.quote[0];
+    const closes=(q.close||[]).filter(v=>v!=null);
+    const lows=(q.low||[]).filter(v=>v!=null);
+    if(closes.length<2||lows.length<2)throw new Error('YF_NODATA');
+    const sma50closes=closes.slice(-50);
+    const sma50=sma50closes.reduce((a,b)=>a+b,0)/sma50closes.length;
+    const last10lows=lows.slice(-10);
+    const low10=Math.min(...last10lows);
+    const result={sma50,low10,ts:Date.now()};
+    Store.s(cacheKey,result);
+    return result;
   }
 };
 
@@ -1077,6 +1131,8 @@ function loadSettings(){
     document.getElementById('api-status').style.color='var(--gain)';}
   document.getElementById('dark-tog').checked=s.darkMode;
   if(s.darkMode)document.documentElement.setAttribute('data-dark','true');
+  const st=document.getElementById('strat-swing-tog');
+  if(st)st.checked=!(s.strategies&&s.strategies.swing===false);
 }
 function saveApiKey(){
   const k=document.getElementById('api-inp').value.trim();
@@ -1121,6 +1177,136 @@ function fmtPTDate(ts){
   const d=new Date(ts);
   return d.toLocaleDateString([],{day:'numeric',month:'short',year:'numeric'})+
          ' · '+d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+}
+
+// ===== STRATEGIES =====
+function strategyCardHTML(buyPx,rate,ptId=null,shares=null){
+  if(!buyPx||buyPx<=0)return'';
+  const globalOn=(S.settings.strategies&&S.settings.strategies.swing===false)?false:true;
+  if(!globalOn)return'';
+  let perOn=true;
+  if(ptId){const pt=Store.getPTrade(ptId);if(pt&&pt.strategies&&pt.strategies.swing===false)perOn=false;}
+  const p20=buyPx*1.20,p40=buyPx*1.40;
+  const sell1=shares?Math.round(shares*0.20):null;
+  const sell2=shares?Math.round(shares*0.20):null;
+  const hold=shares&&sell1!==null&&sell2!==null?shares-sell1-sell2:null;
+  const priceTag=usd=>`<div class="strat-price">${fu(usd)}${rate?` <span style="color:var(--text2);font-weight:400">/ ${fe(usd*rate)}</span>`:''}</div>`;
+  const toggleEl=ptId?`<label class="toggle" style="flex-shrink:0;margin-top:3px"><input type="checkbox" ${perOn?'checked':''} onchange="togglePTStrategy('${ptId}',this.checked)"><span class="tslider"></span></label>`:'';
+  if(!perOn){
+    return`<div class="card" style="opacity:0.55">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <div><div class="card-title" style="margin-bottom:1px">Trading Strategy</div>
+          <div style="font-size:13px;color:var(--text2)">Swing Trade — disabled for this trade</div></div>
+        ${toggleEl}
+      </div></div>`;
+  }
+  const steps=[
+    {dot:'var(--primary)', phase:'Entry',          pct:'',    action:`Buy the stock${shares?` — <strong>${shares} shares</strong>`:''}`,                                                     price:priceTag(buyPx), note:''},
+    {dot:'var(--gain)',    phase:'First Profit',   pct:'+20%',action:`Sell <strong>${sell1!==null?sell1+' shares':'20%'}</strong>${sell1!==null?' (20% of '+shares+')':' of position'}`,     price:priceTag(p20),   note:'Partial gains locked in'},
+    {dot:'var(--gain)',    phase:'Second Profit',  pct:'+40%',action:`Sell another <strong>${sell2!==null?sell2+' shares':'20%'}</strong>${sell2!==null?' (20%)':''}`,                        price:priceTag(p40),   note:'More profits secured'},
+    {dot:'var(--advisor)', phase:'Protection',     pct:'',    action:'Move stop-loss to <strong>break-even</strong>',                                                                        price:priceTag(buyPx), note:'Trade becomes risk-free'},
+    {dot:'var(--ptrade)',  phase:'Trend Following',pct:'',    action:`Hold <strong>${hold!==null?hold+' shares ('+Math.round(hold/shares*100)+'%)':'remaining 60%'}</strong>`,               price:'',              note:'Ride the trend — let winners run'},
+    {dot:'var(--loss)',    phase:'Exit Signals',   pct:'',    action:null,isExit:true}
+  ];
+  const stepsHTML=steps.map(s=>{
+    if(s.isExit)return`<div class="strat-step">
+      <div class="strat-track"><div class="strat-dot" style="background:var(--loss)"></div></div>
+      <div class="strat-body">
+        <div class="strat-phase" style="color:var(--loss)">Exit If...</div>
+        <div class="strat-exit-item">↓ Price closes below <strong>50-day MA</strong>
+          <span id="strat-sma-${ptId||'prev'}" style="margin-left:4px;font-size:11px;color:var(--text2);font-style:italic"></span></div>
+        <div class="strat-exit-item">↓ Price breaks <strong>10-day lowest low</strong>
+          <span id="strat-low-${ptId||'prev'}" style="margin-left:4px;font-size:11px;color:var(--text2);font-style:italic"></span></div>
+      </div></div>`;
+    return`<div class="strat-step">
+      <div class="strat-track"><div class="strat-dot" style="background:${s.dot}"></div><div class="strat-line"></div></div>
+      <div class="strat-body">
+        <div class="strat-phase">${s.phase}${s.pct?`<span class="strat-pct" style="background:var(--gain-bg);color:var(--gain)">${s.pct}</span>`:''}</div>
+        ${s.action?`<div class="strat-action">${s.action}</div>`:''}
+        ${s.price}
+        ${s.note?`<div class="strat-note">${s.note}</div>`:''}
+      </div></div>`;
+  }).join('');
+  const summaryLine=shares&&sell1!==null&&hold!==null
+    ?`<strong>Plan:</strong> Sell ${sell1} shares at +20%, ${sell2} more at +40%. Hold ${hold} shares (${Math.round(hold/shares*100)}%) for trend.`
+    :`<strong>Plan:</strong> Book 20% at +20%, another 20% at +40%. Remaining 60% rides trend, protected at break-even.`;
+  return`<div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:14px">
+      <div>
+        <div class="card-title" style="margin-bottom:2px">Trading Strategy</div>
+        <div style="font-size:14px;font-weight:700;color:var(--text)">Swing Trade</div>
+        <div style="font-size:11px;color:var(--text2);margin-top:2px">Partial profit-taking · Hold weeks/months</div>
+      </div>
+      ${toggleEl}
+    </div>
+    <div class="strat-timeline">${stepsHTML}</div>
+    <div style="margin-top:10px;padding:8px 10px;background:var(--primary-bg);border-radius:8px;font-size:11px;color:var(--primary);line-height:1.5">
+      ${summaryLine}
+    </div>
+  </div>`;
+}
+
+function togglePTStrategy(ptId,enabled){
+  const pt=Store.getPTrade(ptId);if(!pt)return;
+  const strategies=pt.strategies||{};
+  strategies.swing=enabled;
+  Store.updatePTrade(ptId,{strategies});
+  const updated=Store.getPTrade(ptId);
+  if(updated)renderPTDetail(updated);
+  toast(enabled?'Strategy enabled':'Strategy disabled');
+}
+
+function toggleGlobalStrategy(id,enabled){
+  if(!S.settings.strategies)S.settings.strategies={};
+  S.settings.strategies[id]=enabled;
+  Store.setSettings(S.settings);
+  toast(enabled?'Strategy enabled globally':'Strategy disabled globally');
+}
+
+async function loadStrategyData(ticker,rate,ptId,force=false){
+  if(!ticker||!S.settings.apiKey)return;
+  const smaEl=document.getElementById(`strat-sma-${ptId}`);
+  const lowEl=document.getElementById(`strat-low-${ptId}`);
+  if(!smaEl&&!lowEl)return;
+  if(smaEl)smaEl.textContent='loading...';
+  if(lowEl)lowEl.textContent='loading...';
+  try{
+    const d=await API.strategyData(ticker,force);
+    if(smaEl)smaEl.innerHTML=d.sma50?`<strong style="color:var(--primary)">${fu(d.sma50)}${rate?' / '+fe(d.sma50*rate):''}</strong>`:'';
+    if(lowEl)lowEl.innerHTML=d.low10?`<strong style="color:var(--loss)">${fu(d.low10)}${rate?' / '+fe(d.low10*rate):''}</strong>`:'';
+  }catch(e){
+    if(smaEl)smaEl.textContent='';
+    if(lowEl)lowEl.textContent='';
+  }
+}
+
+async function refreshPTDetail(){
+  const id=S.currentPTId;
+  const pt=Store.getPTrade(id);
+  if(!pt){return;}
+  if(!pt.ticker){toast('No linked stock ticker — open via stock search to link');return;}
+  if(!S.settings.apiKey){toast('Set your Finnhub API key in Settings');return;}
+  const btn=document.getElementById('pt-dtl-refresh');
+  if(btn)btn.style.opacity='0.4';
+  toast('Refreshing...');
+  try{
+    const[sr,rr]=await Promise.allSettled([API.quote(pt.ticker,true),API.rate(true)]);
+    const rate=rr.status==='fulfilled'?rr.value:(S.rate||Store.getStaleRate());
+    if(rate)S.rate=rate;
+    if(sr.status==='fulfilled'&&sr.value.px){
+      Store.updatePTrade(id,{currentPx:sr.value.px});
+      toast(`${pt.ticker} updated: ${fu(sr.value.px)} (${sr.value.chgPct>=0?'+':''}${sr.value.chgPct.toFixed(2)}%)`);
+    }else{
+      toast('Price unavailable — showing cached data');
+    }
+    const updated=Store.getPTrade(id);
+    renderPTDetail(updated);
+    loadStrategyData(pt.ticker,rate,id,true);
+  }catch(e){
+    toast('Refresh failed: '+(e.message||'check connection'));
+  }finally{
+    if(btn)btn.style.opacity='1';
+  }
 }
 
 function ptCalcRows(currentPx,buyPx,sellPx,stopLoss){
@@ -1306,6 +1492,7 @@ function getPTStatus(pt){
 function openPTFromStock(){
   openPTForm(null);
   if(S.stock){
+    S.ptLinkedTicker=S.stock.ticker;
     document.getElementById('pt-name').value=S.stock.ticker;
     // Stock prices are always USD — fill directly regardless of ccy mode
     const r=S.rate||Store.getStaleRate();
@@ -1330,6 +1517,8 @@ function openPTForm(id=null){
       document.getElementById('pt-buy').value=pt.buyPx||'';
       document.getElementById('pt-sell').value=pt.sellPx||'';
       document.getElementById('pt-sl').value=pt.stopLoss||'';
+      document.getElementById('pt-shares').value=pt.shares||'';
+      S.ptLinkedTicker=pt.ticker||null;
       // Show stored values banner so user can compare against what they type
       const si=document.getElementById('pt-stored-info');
       const sv=document.getElementById('pt-stored-vals');
@@ -1339,8 +1528,9 @@ function openPTForm(id=null){
       sv.innerHTML=[line('Buy',pt.buyPx),line('Target',pt.sellPx),line('SL',pt.stopLoss)].filter(Boolean).join(' &nbsp;·&nbsp; ');
     }
   }else{
+    S.ptLinkedTicker=null;
     document.getElementById('pt-stored-info').style.display='none';
-    ['pt-name','pt-current','pt-buy','pt-sell','pt-sl'].forEach(i=>{document.getElementById(i).value='';});
+    ['pt-name','pt-current','pt-buy','pt-sell','pt-sl','pt-shares'].forEach(i=>{document.getElementById(i).value='';});
   }
   ['pt-current-cvt','pt-buy-cvt','pt-sell-cvt','pt-sl-cvt'].forEach(i=>{document.getElementById(i).innerHTML='';}); document.getElementById('pt-sl-warn').style.display='none';
   document.getElementById('pt-preview-card').style.display='none';
@@ -1398,7 +1588,9 @@ function updatePTCalc(){
   const slWarn=document.getElementById('pt-sl-warn');
   if(stopLoss&&buyPx&&stopLoss>=buyPx){slWarn.style.display='block';slWarn.textContent='⚠️ Stop loss should be below the buy price';}
   else slWarn.style.display='none';
-  if(!buyPx){document.getElementById('pt-preview-card').style.display='none';document.getElementById('pt-form-sum-card').style.display='none';return;}
+  if(!buyPx){document.getElementById('pt-preview-card').style.display='none';document.getElementById('pt-form-sum-card').style.display='none';document.getElementById('pt-strategy-preview').innerHTML='';return;}
+  const sharesVal=parseInt(document.getElementById('pt-shares').value)||null;
+  document.getElementById('pt-strategy-preview').innerHTML=strategyCardHTML(buyPx,r,null,sharesVal);
   const rows=ptCalcRows(currentPx||null,buyPx,sellPx||null,stopLoss||null);
   document.getElementById('pt-preview-title').textContent='Booking & Loss Levels (from Buy Price)';
   document.getElementById('pt-preview-body').innerHTML=ptTableHTML(rows,currentPx,r,false,buyPx);
@@ -1426,7 +1618,9 @@ function savePTrade(){
     currentPx:toUsd(parseFloat(document.getElementById('pt-current').value)||null),
     buyPx:toUsd(rawBuy),
     sellPx:toUsd(parseFloat(document.getElementById('pt-sell').value)||null),
-    stopLoss:toUsd(parseFloat(document.getElementById('pt-sl').value)||null)
+    stopLoss:toUsd(parseFloat(document.getElementById('pt-sl').value)||null),
+    shares:parseInt(document.getElementById('pt-shares').value)||null,
+    ticker:S.ptLinkedTicker||null
   };
   if(S.editPTId){Store.updatePTrade(S.editPTId,pt);toast('Trade plan updated');}
   else{pt.id='pt_'+Date.now();pt.addedAt=Date.now();pt.colorIdx=Store.getPTrades().length%PT_COLORS.length;Store.addPTrade(pt);toast('Trade plan saved');}
@@ -1451,6 +1645,7 @@ function openPTDetail(id){
   titleEl.style.color=col.base;
   renderPTDetail(pt);
   showScreen('pt-detail');
+  if(pt.ticker)loadStrategyData(pt.ticker,S.rate||Store.getStaleRate(),id);
 }
 
 function renderPTDetail(pt){
@@ -1483,6 +1678,7 @@ function renderPTDetail(pt){
       <div class="sum-row"><span class="sum-lbl">Potential Gain (to target)</span><span class="sum-val sv-g">${fp(gainPct)}</span></div>
       ${(()=>{const hasSL=pt.stopLoss&&pt.stopLoss>0&&pt.stopLoss<pt.buyPx;const lp=hasSL?(pt.buyPx-pt.stopLoss)/pt.buyPx*100:30;const lbl=hasSL?`Stop Loss Risk (-${lp.toFixed(1)}%)`:'Max Tracked Loss (-30%)';const rr=(gainPct/lp);const ri=(lp/gainPct);const rrCol=rr>=1?'var(--gain)':'var(--loss)';return`<div class="sum-row"><span class="sum-lbl">${lbl}</span><span class="sum-val sv-l">-${lp.toFixed(2)}%</span></div><div class="sum-row"><span class="sum-lbl">Reward/Risk</span><span class="sum-val" style="color:${rrCol}">${rr.toFixed(2)}</span></div><div class="sum-row"><span class="sum-lbl">Risk/Reward</span><span class="sum-val">1:${ri.toFixed(1)}</span></div>`;})()}
     </div>`:''}
+    ${strategyCardHTML(pt.buyPx,rate,pt.id,pt.shares||null)}
     ${pt.addedAt?`<div style="text-align:center;font-size:11px;color:var(--text2);padding:4px 14px 10px">🕐 Added ${fmtPTDate(pt.addedAt)}</div>`:''}
     <div class="disclaimer-note">Levels are relative to your buy/entry price. ✓ = current price has reached that level.</div>
   `;
